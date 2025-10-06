@@ -20,7 +20,7 @@ This document describes the technical architecture of the Angular Micro Frontend
 ├─────────────────────────────────────────────────────────────┤
 │  Remote Application (Angular 16)                            │
 │  ├── Module Federation Remote                               │
-│  ├── Standalone Routing                                     │
+│  ├── Module-based Routing                                   │
 │  └── Material 16 Components                                 │
 └─────────────────────────────────────────────────────────────┘
 ```
@@ -37,9 +37,9 @@ This document describes the technical architecture of the Angular Micro Frontend
    - Host resolves remote application
    - Dynamic import loads remote module
 
-3. **Component Loading**:
-   - Remote component exposed via `./Component`
-   - Host renders remote component in router outlet
+3. **Module Loading**:
+   - Remote module exposed via `./Module`
+   - Host loads entire remote module with routing
    - Shared dependencies resolved
 
 ## Technical Implementation
@@ -62,15 +62,7 @@ This document describes the technical architecture of the Angular Micro Frontend
 ```typescript
 const config: ModuleFederationConfig = {
   name: 'shell',
-  remotes: ['legacy-remote'],
-  shared: {
-    '@angular/core': { singleton: true, strictVersion: false },
-    '@angular/common': { singleton: true, strictVersion: false },
-    '@angular/router': { singleton: true, strictVersion: false },
-    'rxjs': { singleton: true, strictVersion: false },
-    'zone.js': { singleton: true, strictVersion: false },
-    'tslib': { singleton: true, strictVersion: false },
-  },
+  remotes: [['angular16-remote', 'http://localhost:4300/remoteEntry.js']],
 };
 ```
 
@@ -80,16 +72,7 @@ export const appRoutes: Route[] = [
   {
     path: 'mfe1',
     loadChildren: () =>
-      loadRemoteModule('legacy-remote', './Component').then((m: any) => [
-        {
-          path: '',
-          component: m.AppComponent,
-        },
-        {
-          path: 'details/:id',
-          component: m.AppComponent,
-        },
-      ]),
+      loadRemoteModule('angular16-remote', './Module').then((m: any) => m.AppModule),
   },
 ];
 ```
@@ -104,15 +87,15 @@ export const appRoutes: Route[] = [
 
 **Key Files**:
 - `legacy-remote/webpack.config.js` - Module Federation remote config
-- `legacy-remote/src/app/app.component.ts` - Exposed component
-- `legacy-remote/src/app/app.module.ts` - Module configuration
+- `legacy-remote/src/app/app.module.ts` - Exposed module
+- `legacy-remote/src/app/app-routing.module.ts` - Remote routing configuration
 
 **Module Federation Configuration**:
 ```javascript
 module.exports = withModuleFederationPlugin({
-  name: 'legacy-remote',
+  name: 'angular16-remote',
   exposes: {
-    './Component': './src/app/app.component.ts',
+    './Module': './src/app/app.module.ts',
   },
   shared: {
     ...shareAll({ singleton: true, strictVersion: true, requiredVersion: 'auto' }),
@@ -139,6 +122,90 @@ export class SharedUi {
   title = 'Shared UI Component (Angular 17 + Material 17)';
 }
 ```
+
+## Build Process Isolation & Webpack Considerations
+
+### Webpack Version Management
+**Critical Consideration**: Different Angular versions use different webpack versions, which can cause build conflicts in production.
+
+#### Current Setup
+- **Host (Angular 17)**: Uses Nx's webpack config with Module Federation
+- **Remote (Angular 16)**: Uses Angular CLI's webpack config with Module Federation
+
+#### Potential Issues
+1. **Webpack Version Conflicts**: Angular 16 and 17 may use incompatible webpack versions
+2. **Module Federation Plugin Versions**: Different versions of `@angular-architects/module-federation`
+3. **Build Process Conflicts**: Both apps trying to use the same build tools simultaneously
+
+#### Solutions for Production
+
+##### Option 1: Isolated Build Processes
+```bash
+# Host builds with Nx
+npx nx build shell
+
+# Remote builds with Angular CLI
+cd legacy-remote && npm run build
+```
+
+##### Option 2: Docker Containerization
+```dockerfile
+# Each app in separate container
+FROM node:18-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm install
+COPY . .
+RUN npm run build
+```
+
+##### Option 3: Version Alignment
+- Ensure compatible webpack versions across all apps
+- Use same Module Federation plugin version
+- Align Node.js versions
+
+##### Option 4: Separate CI/CD Pipelines
+- Host: Nx-based build pipeline
+- Remote: Angular CLI-based build pipeline
+- Deploy independently with Module Federation runtime integration
+
+### Module vs Component Exposure
+
+#### Module Exposure (Current Implementation)
+```javascript
+// Remote exposes entire module
+exposes: {
+  './Module': './src/app/app.module.ts',
+}
+
+// Host loads module
+loadChildren: () => loadRemoteModule('angular16-remote', './Module').then(m => m.AppModule)
+```
+
+**Advantages:**
+- Better compatibility across Angular versions
+- Handles routing and dependencies automatically
+- More traditional Angular architecture
+- Easier to manage shared dependencies
+
+#### Component Exposure (Previous Implementation)
+```javascript
+// Remote exposes component
+exposes: {
+  './Component': './src/app/app.component.ts',
+}
+
+// Host loads component with manual routing
+loadChildren: () => loadRemoteModule('angular16-remote', './Component').then(m => [
+  { path: '', component: m.AppComponent },
+  { path: 'details/:id', component: m.AppComponent }
+])
+```
+
+**Disadvantages:**
+- Requires manual routing configuration
+- Potential issues with standalone components across versions
+- More complex dependency management
 
 ## Dependency Management
 
